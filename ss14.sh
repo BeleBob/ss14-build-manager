@@ -10,6 +10,9 @@
 #   start [build] [args]       start (args go to the server)
 #   stop [build|all]
 #   restart [build] [args]
+#   build [build]              rebuild the server and client (incremental)
+#   play [build]               build, restart if running, start and connect the client
+#   join [build]               start if needed and connect the client
 #   status [build]
 #   logs [build] [args]        args are journalctl options
 #   update [build]             git pull, rebuild, restart if it was running
@@ -22,7 +25,7 @@
 # Default build: the only one; otherwise the last used; otherwise the newest registered.
 # Port: first free one starting from the base port (1212 by default).
 # Environment: SS14_BIN_DIR, SS14_DIR, SS14_CMD (command name, skips the prompt),
-#              SS14_SKIP_BUILD=1, SS14_DOTNET, SS14_BASE_PORT.
+#              SS14_SKIP_BUILD=1, SS14_DOTNET, SS14_BASE_PORT, SS14_USERNAME.
 set -uo pipefail
 
 # Keep the original locale to detect the UI language, then read keys as UTF-8.
@@ -81,6 +84,12 @@ declare -A MSG_EN=(
     [pull_fail]="git pull failed, update cancelled."
     [build_fail]="build of %s failed."
     [built]="%s built."
+    [quick_building]="Building %s (incremental) ..."
+    [restart_new_build]="Restarting %s to load the new build."
+    [join_no_client]="this build has no client project: only the server is built"
+    [client_not_built]="client build not found: %s (run: %s build %s)"
+    [join_head]="Connecting to %s on port %s as %s."
+    [join_started]="Client started. Log: %s"
     [update_failed]="Update of %s failed; see the error above."
     [update_restart]="Starting %s again on the previous version."
     [default_is]="Default: %s"
@@ -127,7 +136,7 @@ declare -A MSG_EN=(
     [dir_other_repo]="%s is a git repository of another project"
     [dir_not_empty]="%s exists and is not empty"
     [dir_no_write]="No permission to create %s"
-    [usage]="Usage: %s {install|doctor|list|start|stop|restart|status|logs|update|use|remove|settings|uninstall} [build] [args]"
+    [usage]="Usage: %s {install|doctor|list|start|stop|restart|build|play|join|status|logs|update|use|remove|settings|uninstall} [build] [args]"
     [uninstall_running]="Stop these servers first: %s"
     [uninstall_cmd]="Remove the command %s? (y/n)"
     [uninstall_data]="Also remove settings and build registry in ~/.config/ss14 and ~/.local/state/ss14? Repositories stay. (y/n)"
@@ -180,8 +189,11 @@ declare -A MSG_EN=(
     [item_start]="Start a build"
     [item_stop]="Stop a build"
     [item_restart]="Restart a build"
+    [item_play]="Build, start and join"
+    [item_join]="Join with the client"
     [item_stopall]="Stop all"
     [item_list]="List builds"
+    [item_build]="Quick build"
     [item_use]="Default build"
     [item_update]="Update a build"
     [item_install]="Install a new build"
@@ -206,8 +218,11 @@ declare -A MSG_EN=(
     [t_start]="Start a build"
     [t_stop]="Stop a build"
     [t_restart]="Restart a build"
+    [t_play]="Build, start and join"
+    [t_join]="Join with the client"
     [t_stopall]="Stop all builds"
     [t_list]="Builds"
+    [t_build]="Quick build"
     [t_use]="Default build"
     [t_update]="Update a build"
     [t_install]="Install a new build"
@@ -247,6 +262,12 @@ declare -A MSG_RU=(
     [pull_fail]="git pull не прошёл, обновление отменено."
     [build_fail]="сборка %s не удалась."
     [built]="%s собран."
+    [quick_building]="Собираю %s (только изменения) ..."
+    [restart_new_build]="Перезапускаю %s, чтобы загрузить новую сборку."
+    [join_no_client]="у этой сборки нет клиентского проекта: собирается только сервер"
+    [client_not_built]="клиент не собран: %s (сначала: %s build %s)"
+    [join_head]="Подключаюсь к %s на порту %s под именем %s."
+    [join_started]="Клиент запущен. Лог: %s"
     [update_failed]="Обновление %s не удалось; см. ошибку выше."
     [update_restart]="Запускаю %s снова на прежней версии."
     [default_is]="По умолчанию: %s"
@@ -293,7 +314,7 @@ declare -A MSG_RU=(
     [dir_other_repo]="%s — git-репозиторий другого проекта"
     [dir_not_empty]="%s существует и не пустая"
     [dir_no_write]="Нет прав создать %s"
-    [usage]="Использование: %s {install|doctor|list|start|stop|restart|status|logs|update|use|remove|settings|uninstall} [сборка] [аргументы]"
+    [usage]="Использование: %s {install|doctor|list|start|stop|restart|build|play|join|status|logs|update|use|remove|settings|uninstall} [сборка] [аргументы]"
     [uninstall_running]="Сначала остановите серверы: %s"
     [uninstall_cmd]="Удалить команду %s? (y/n)"
     [uninstall_data]="Удалить также настройки и реестр сборок в ~/.config/ss14 и ~/.local/state/ss14? Репозитории останутся. (y/n)"
@@ -346,8 +367,11 @@ declare -A MSG_RU=(
     [item_start]="Запустить сборку"
     [item_stop]="Остановить сборку"
     [item_restart]="Перезапустить сборку"
+    [item_play]="Собрать, запустить и зайти"
+    [item_join]="Зайти клиентом"
     [item_stopall]="Остановить все"
     [item_list]="Список сборок"
+    [item_build]="Быстрая сборка"
     [item_use]="Сборка по умолчанию"
     [item_update]="Обновить сборку"
     [item_install]="Установить новую сборку"
@@ -372,8 +396,11 @@ declare -A MSG_RU=(
     [t_start]="Запуск сборки"
     [t_stop]="Остановка сборки"
     [t_restart]="Перезапуск сборки"
+    [t_play]="Сборка, запуск и заход"
+    [t_join]="Заход клиентом"
     [t_stopall]="Остановка всех сборок"
     [t_list]="Сборки"
+    [t_build]="Быстрая сборка"
     [t_use]="Сборка по умолчанию"
     [t_update]="Обновление сборки"
     [t_install]="Установка сборки"
@@ -443,6 +470,9 @@ read_key() {
         в|В) KEY=d ;;
         д|Д) KEY=l ;;
         ы|Ы) KEY=s ;;
+        з|З) KEY=p ;;
+        и|И) KEY=b ;;
+        о|О) KEY=j ;;
     esac
     return 0
 }
@@ -766,14 +796,24 @@ logs_build() {
     fi
 }
 
+# Builds every project of the loaded build, incrementally. Sets BUILD_FAILED to the
+# project that failed. Returns non-zero on the first failure.
+build_projects() {
+    local project
+    BUILD_FAILED=""
+    cd "$REPO" || { BUILD_FAILED="$REPO"; return 1; }
+    for project in $BUILD_PROJECTS; do
+        BUILD_FAILED="$project"
+        "$DOTNET_BIN" build "$project" -c Release -p:UseAppHost=false || return 1
+    done
+    BUILD_FAILED=""
+}
+
 # Pull, submodule and build; returns non-zero on the first failure.
 update_steps() {
     git pull --ff-only || { say pull_fail; return 1; }
     git submodule update --init --recursive -- RobustToolbox || return 1
-    for project in $BUILD_PROJECTS; do
-        "$DOTNET_BIN" build "$project" -c Release -p:UseAppHost=false \
-            || { say build_fail "$project"; return 1; }
-    done
+    build_projects || { say build_fail "$BUILD_FAILED"; return 1; }
 }
 
 update_build() {
@@ -795,6 +835,78 @@ update_build() {
     say built "$name"
     [ "$was_active" = 1 ] && start_build "$name"
     return 0
+}
+
+# Incremental rebuild of the server and client after local code changes.
+cmd_build() {
+    split_name "$@"; load_build "$NAME"
+    res quick_building "$(disp "$NAME")"
+    build_projects || { say build_fail "$BUILD_FAILED"; return 1; }
+    res built "$(disp "$NAME")"
+}
+
+# Fills CLIENT_DLL from the second project in BUILD_PROJECTS.
+# Returns 2 when the build has no client project, 1 when its output is missing.
+client_dll() {
+    local project="${BUILD_PROJECTS#* }" found
+    [ "$project" != "$BUILD_PROJECTS" ] || return 2
+    CLIENT_DLL="$REPO/bin/$project/$project.dll"
+    if [ ! -f "$CLIENT_DLL" ]; then
+        found="$(find "$REPO/bin" -name "$project.dll" 2>/dev/null | head -n1)"
+        [ -z "$found" ] || CLIENT_DLL="$found"
+    fi
+    [ -f "$CLIENT_DLL" ]
+}
+
+# Starts the client in its own session, so it outlives the menu and the terminal.
+# Output goes to STATE_DIR/<build>.client.log.
+launch_client() {
+    local client="$1" port="$2" user="$3" log="$STATE_DIR/$NAME.client.log"
+    ( cd "$REPO" && setsid "$DOTNET_BIN" "$client" \
+        --connect --connect-address "127.0.0.1:$port" --username "$user" \
+        > "$log" 2>&1 < /dev/null & )
+}
+
+# Starts the server if needed and connects a client to its port. NAME must be loaded.
+join_build() {
+    local port user rc
+    client_dll; rc=$?
+    [ "$rc" -eq 2 ] && die join_no_client
+    [ "$rc" -eq 0 ] || die client_not_built "$CLIENT_DLL" "$CMD" "$NAME"
+    port="$(port_of "$NAME")"
+    if [ -z "$port" ]; then
+        start_build "$NAME" || return 1
+        port="$(port_of "$NAME")"
+    fi
+    [ -n "$port" ] || return 1
+    user="${SS14_USERNAME:-${USER:-player}}"
+    res join_head "$(disp "$NAME")" "$port" "$user"
+    launch_client "$CLIENT_DLL" "$port" "$user"
+    res join_started "$STATE_DIR/$NAME.client.log"
+}
+
+cmd_join() {
+    split_name "$@"; load_build "$NAME"
+    join_build
+}
+
+# The quick loop: rebuild, restart a running server so it loads the new code,
+# start it if it was stopped, then connect the client.
+cmd_play() {
+    split_name "$@"; load_build "$NAME"
+    local was_active=0 rc
+    client_dll; rc=$?
+    [ "$rc" -eq 2 ] && die join_no_client
+    is_active "$NAME" && was_active=1
+    res quick_building "$(disp "$NAME")"
+    if [ "${SS14_SKIP_BUILD:-0}" != 1 ]; then
+        build_projects || { say build_fail "$BUILD_FAILED"; return 1; }
+    fi
+    if [ "$was_active" = 1 ]; then
+        res restart_new_build "$(disp "$NAME")"
+        stop_one "$NAME" >/dev/null
+    fi
+    join_build
 }
 
 list_builds() {
@@ -1149,7 +1261,7 @@ cmd_doctor() {
     PASS=0; WARN=0; FAIL=0
 
     echo "${C_BOLD}$(m doc_env)${C_RST}"
-    for tool in git systemd-run curl ss journalctl; do
+    for tool in git systemd-run curl ss journalctl setsid; do
         command -v "$tool" >/dev/null && report ok "$tool" || report fail "$tool"
     done
     if systemctl --user show-environment >/dev/null 2>&1; then
@@ -1195,9 +1307,12 @@ MENU_ITEMS=(
     "1|item_start|start"
     "2|item_stop|stop"
     "3|item_restart|restart"
+    "p|item_play|play"
+    "j|item_join|join"
     "4|item_stopall|stop_all"
     "|sec_builds|"
     "5|item_list|list"
+    "b|item_build|build"
     "6|item_use|use"
     "7|item_update|update"
     "8|item_install|install"
@@ -1299,8 +1414,11 @@ run_action() {
         start)    pick_build || return 0; act; ( start_build "$PICKED" ); pause ;;
         stop)     pick_build || return 0; act; ( stop_one "$PICKED" ); pause ;;
         restart)  pick_build || return 0; act; ( restart_build "$PICKED" ); pause ;;
+        play)     pick_build || return 0; act; ( cmd_play "$PICKED" ); pause ;;
+        join)     pick_build || return 0; act; ( cmd_join "$PICKED" ); pause ;;
         stop_all) act; ( stop_build all ); pause ;;
         list)     act; ( list_builds ); pause ;;
+        build)    pick_build || return 0; act; ( cmd_build "$PICKED" ); pause ;;
         use)      pick_build || return 0; act; ( use_build "$PICKED" ); pause ;;
         update)   pick_build || return 0
                   if window_available; then open_window update "$PICKED"; else act; ( update_build "$PICKED" ); pause; fi ;;
@@ -1387,6 +1505,9 @@ main() {
         start|on) start_build "$@" ;;
         stop|off) stop_build "$@" ;;
         restart)  restart_build "$@" ;;
+        build)    cmd_build "$@" ;;
+        play)     cmd_play "$@" ;;
+        join)     cmd_join "$@" ;;
         status)   status_build "$@" ;;
         logs)     logs_build "$@" ;;
         update)   update_build "$@" ;;
